@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MimiAssistant" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/mimi_primary</item>
+        <item name="colorOnPrimary">@color/mimi_on_primary</item>
+        <item name="colorSecondary">@color/mimi_secondary</item>
+        <item name="android:windowBackground">@color/mimi_bg</item>
+        <item name="android:statusBarColor">@color/mimi_bg</item>
+        <item name="android:navigationBarColor">@color/mimi_surface</item>
+        <item name="colorSurface">@color/mimi_surface</item>
+        <item name="colorOnSurface">@color/mimi_text_primary</item>
+    </style>
+
+    <style name="Theme.MimiAssistant.OverlayPrompt" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.45</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/mimi_overlay_bg</item>
+    </style>
+</resources>

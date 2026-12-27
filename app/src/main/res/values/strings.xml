@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mimi Assistant</string>
+    <string name="settings_title">Mimi Settings</string>
+    <string name="accessibility_service_label">Mimi Assistant Control</string>
+    <string name="accessibility_service_description">Allows Mimi (100% offline) to open apps, scroll Reels/Shorts, double-tap like, type messages, and press Send only after you confirm OK.</string>
+    <string name="notification_service_label">Mimi Notification Reader</string>
+    <string name="chat_hint">தமிழ் அல்லது Tanglish-ல பேசுங்க / டைப் பண்ணுங்க…</string>
+</resources>

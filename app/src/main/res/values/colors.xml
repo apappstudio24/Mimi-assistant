@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mimi_bg">#0E1117</color>
+    <color name="mimi_surface">#161B24</color>
+    <color name="mimi_surface_elevated">#1F2633</color>
+    <color name="mimi_outline">#2B3447</color>
+
+    <color name="mimi_primary">#7C9BFF</color>
+    <color name="mimi_on_primary">#0A1328</color>
+    <color name="mimi_secondary">#38D9B9</color>
+    <color name="mimi_warning">#FFB454</color>
+    <color name="mimi_danger">#FF6B6B</color>
+
+    <color name="mimi_user_bubble">#253659</color>
+    <color name="mimi_mimi_bubble">#18202D</color>
+    <color name="mimi_system_bubble">#1D222B</color>
+
+    <color name="mimi_text_primary">#F1F5FF</color>
+    <color name="mimi_text_secondary">#9BA7BF</color>
+    <color name="mimi_text_muted">#6E7B94</color>
+
+    <color name="mimi_overlay_bg">#F2121722</color>
+    <color name="mimi_launcher_bg">#121826</color>
+</resources>
