@@ -15,7 +15,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.mimi.assistant.MimiApp
+import com.mimi.assistant.R
+import com.mimi.assistant.data.AiProvider
 import com.mimi.assistant.data.ChatMessage
+import com.mimi.assistant.data.MimiPrefs
 import com.mimi.assistant.data.Sender
 import com.mimi.assistant.data.VoiceState
 import com.mimi.assistant.databinding.ActivityMainBinding
@@ -23,19 +26,25 @@ import com.mimi.assistant.services.MimiAccessibilityService
 import com.mimi.assistant.services.MimiNotificationListenerService
 import com.mimi.assistant.services.MimiOverlayService
 import com.mimi.assistant.services.WakeWordService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var app: MimiApp
     private val chatAdapter = ChatAdapter()
+    private val prefs get() = app.prefs
 
     private val requestPerms = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    ) { grants ->
         updateStatusPills()
+        if (grants[Manifest.permission.RECORD_AUDIO] == true && prefs.wakeWordEnabled && prefs.masterEnabled) {
+            startWakeServiceIfPermitted()
+        }
     }
 
     private val pickModelFile = registerForActivityResult(
@@ -60,15 +69,23 @@ class MainActivity : AppCompatActivity() {
         observeController()
         requestInitialPermissions()
 
-        // Auto-check Downloads/MimiModel on launch
+        // Auto-check Downloads/MimiModel once per app process (guarded by the controller)
         app.controller.autoScanAndLoadModel()
     }
 
     override fun onResume() {
         super.onResume()
-        app.quietModeManager.recordUserInteraction()
-        binding.switchMaster.isChecked = app.prefs.masterEnabled
+        runCatching { app.quietModeManager.recordUserInteraction() }
         updateStatusPills()
+        updateMasterToggleUi()
+        // Refresh the visible chat history in case the overlay or a reminder added messages.
+        lifecycleScope.launch {
+            val history = withContext(Dispatchers.IO) { app.database.getRecentChatMessages(60) }
+            if (history.isNotEmpty() && history.size > chatAdapter.itemCount) {
+                chatAdapter.submitAll(history)
+                binding.recyclerChat.scrollToPosition(history.lastIndex)
+            }
+        }
     }
 
     private fun setupChatList() {
@@ -76,29 +93,34 @@ class MainActivity : AppCompatActivity() {
         binding.recyclerChat.layoutManager = lm
         binding.recyclerChat.adapter = chatAdapter
 
-        val history = app.database.getRecentChatMessages(60)
-        if (history.isEmpty()) {
-            val greeting = "வணக்கம் ${app.prefs.honorific}! நான் மிமி (100% offline). " +
-                "Downloads/MimiModel-ல Gemma 2B Q4 .gguf connect பண்ணா முழு சாட் ஆரம்பிக்கலாம். " +
-                "Reminders, memory, app control, notifications இப்பவே ready!"
-            val msg = ChatMessage(sender = Sender.MIMI, text = greeting)
-            chatAdapter.submitAll(listOf(msg))
-        } else {
-            chatAdapter.submitAll(history)
-            binding.recyclerChat.scrollToPosition(history.lastIndex)
+        lifecycleScope.launch {
+            val history = withContext(Dispatchers.IO) {
+                app.database.getRecentChatMessages(60)
+            }
+            if (history.isEmpty()) {
+                val greeting = "வணக்கம் ${prefs.honorific}! நான் மிமி (100% offline). " +
+                    "Downloads/MimiModel-ல Gemma 2B Q4 .gguf connect பண்ணா முழு சாட் ஆரம்பிக்கலாம். " +
+                    "Reminders, memory, app control, notifications இப்பவே ready!"
+                chatAdapter.submitAll(listOf(ChatMessage(sender = Sender.MIMI, text = greeting)))
+            } else {
+                chatAdapter.submitAll(history)
+                binding.recyclerChat.scrollToPosition(history.lastIndex)
+            }
         }
     }
 
     private fun setupControls() {
-        binding.switchMaster.isChecked = app.prefs.masterEnabled
-        binding.switchMaster.setOnCheckedChangeListener { _, isChecked ->
-            app.prefs.masterEnabled = isChecked
-            if (!isChecked) {
+        updateMasterToggleUi()
+        binding.pillToggle.setOnClickListener {
+            val newState = !prefs.masterEnabled
+            prefs.masterEnabled = newState
+            if (!newState) {
                 app.controller.stopVoiceAndGeneration()
                 stopService(Intent(this, WakeWordService::class.java))
-            } else if (app.prefs.wakeWordEnabled) {
+            } else if (prefs.wakeWordEnabled) {
                 startWakeServiceIfPermitted()
             }
+            updateMasterToggleUi()
             updateStatusPills()
         }
 
@@ -107,6 +129,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnOpenOverlay.setOnClickListener {
+            if (!hasMicPermission()) {
+                requestPerms.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                return@setOnClickListener
+            }
             MimiOverlayService.show(this)
         }
 
@@ -143,13 +169,26 @@ class MainActivity : AppCompatActivity() {
             if (app.controller.voiceState.value == VoiceState.LISTENING) {
                 app.controller.stopVoiceAndGeneration()
             } else {
-                app.controller.startVoiceListening(continuous = app.prefs.handsFreeLoopEnabled)
+                app.controller.startVoiceListening(continuous = prefs.handsFreeLoopEnabled)
             }
         }
 
         binding.btnStopVoice.setOnClickListener {
             app.controller.stopVoiceAndGeneration()
         }
+    }
+
+    private fun updateMasterToggleUi() {
+        val on = prefs.masterEnabled
+        // FIX: explicit state labels — "Active" when ON, "Idle" when OFF (never "Actno").
+        binding.pillToggle.text = if (on) "Active" else "Idle"
+        binding.pillToggle.setTextColor(
+            ContextCompat.getColor(this, if (on) R.color.mimi_on_primary else R.color.mimi_text_secondary)
+        )
+        binding.pillToggle.setBackgroundResource(
+            if (on) R.drawable.bg_pill_active else R.drawable.bg_pill
+        )
+        binding.btnSettings.alpha = if (on) 1f else 0.5f
     }
 
     private fun sendTextMessage() {
@@ -163,13 +202,24 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             app.controller.chatEvents.collectLatest { msg ->
                 chatAdapter.addMessage(msg)
-                binding.recyclerChat.scrollToPosition(chatAdapter.itemCount - 1)
+                if (chatAdapter.itemCount > 0) {
+                    binding.recyclerChat.scrollToPosition(chatAdapter.itemCount - 1)
+                }
             }
         }
 
         lifecycleScope.launch {
             app.controller.modelStatus.collectLatest { status ->
                 binding.txtModelBanner.text = status
+                val modelName = when {
+                    prefs.aiProvider != AiProvider.LOCAL_GGUF -> prefs.aiProvider.label
+                    else -> Regex("Connected: ([^\\s•]+)").find(status)?.groupValues?.getOrNull(1)
+                }
+                binding.pillModel.text = if (modelName != null) {
+                    "AI: $modelName"
+                } else {
+                    "Pick Downloaded AI model"
+                }
             }
         }
 
@@ -178,7 +228,7 @@ class MainActivity : AppCompatActivity() {
                 binding.inlineWaveform.setMode(state)
                 binding.voiceBanner.visibility = if (state == VoiceState.IDLE) View.GONE else View.VISIBLE
                 binding.txtLiveVoice.text = when (state) {
-                    VoiceState.LISTENING -> "கேட்டுட்டு இருக்கேன் (${app.prefs.honorific})..."
+                    VoiceState.LISTENING -> "கேட்டுட்டு இருக்கேன் (${prefs.honorific})..."
                     VoiceState.THINKING -> "யோசிக்கிறேன்..."
                     VoiceState.SPEAKING -> "பேசுறேன்..."
                     VoiceState.IDLE -> ""
@@ -203,6 +253,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateStatusPills() {
         app.ttsEngine.waitForStatus { ttsStatus ->
+            if (isFinishing || isDestroyed) return@waitForStatus
             binding.pillVoice.text = if (ttsStatus.hasOfflineTamilVoice) {
                 "Tamil TTS ✓"
             } else {
@@ -222,11 +273,7 @@ class MainActivity : AppCompatActivity() {
             else -> "Enable Notifications"
         }
 
-        binding.txtSubtitle.text = if (app.prefs.masterEnabled) {
-            "100% Offline • ${app.prefs.honorific}"
-        } else {
-            "Assistant OFF"
-        }
+        binding.txtModelBanner.text = app.controller.modelStatus.value
     }
 
     private fun hasMicPermission(): Boolean =
@@ -250,7 +297,11 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Mic permission குடுங்க", Toast.LENGTH_SHORT).show()
             return
         }
-        val intent = Intent(this, WakeWordService::class.java)
-        ContextCompat.startForegroundService(this, intent)
+        runCatching {
+            val intent = Intent(this, WakeWordService::class.java)
+            ContextCompat.startForegroundService(this, intent)
+        }.onFailure {
+            Toast.makeText(this, "Wake-word service start ஆகல", Toast.LENGTH_SHORT).show()
+        }
     }
 }

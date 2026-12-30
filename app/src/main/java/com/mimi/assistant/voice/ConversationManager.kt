@@ -44,11 +44,20 @@ class ConversationManager(
 
     fun startListeningOnce(continuous: Boolean = prefs.handsFreeLoopEnabled) {
         loopActive = continuous
-        tts.stop()
+        runCatching { tts.stop() }
         callbacks?.onWakeWordPauseRequested(true)
         setState(VoiceState.LISTENING)
+        try {
+            stt.startListening(createListener())
+        } catch (t: Throwable) {
+            callbacks?.onVoiceError("மைக் ஆரம்பிக்க முடியல: ${t.message}")
+            setState(VoiceState.IDLE)
+            callbacks?.onWakeWordPauseRequested(false)
+        }
+    }
 
-        stt.startListening(object : OfflineSttEngine.Listener {
+    private fun createListener(): OfflineSttEngine.Listener {
+        return object : OfflineSttEngine.Listener {
             override fun onReady() {
                 setState(VoiceState.LISTENING)
             }
@@ -71,7 +80,7 @@ class ConversationManager(
                 setState(VoiceState.IDLE)
                 callbacks?.onWakeWordPauseRequested(false)
             }
-        })
+        }
     }
 
     fun speakReply(

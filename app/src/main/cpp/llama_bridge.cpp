@@ -3,11 +3,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 
 #if defined(MIMI_HAS_LLAMA_CPP) && MIMI_HAS_LLAMA_CPP == 1
@@ -23,8 +26,20 @@ namespace {
 
 std::mutex g_mutex;
 std::atomic<bool> g_cancel_requested{false};
+std::atomic<int64_t> g_deadline_ms{0};
 std::string g_loaded_path;
 std::string g_model_info;
+std::string g_last_error;
+
+int64_t now_ms() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+void set_error_locked(const std::string& msg) {
+    g_last_error = msg;
+    LOGE("%s", msg.c_str());
+}
 
 #if defined(MIMI_HAS_LLAMA_CPP) && MIMI_HAS_LLAMA_CPP == 1
 llama_model* g_model = nullptr;
@@ -32,7 +47,9 @@ llama_context* g_ctx = nullptr;
 bool g_backend_initialized = false;
 
 bool abort_callback(void* /*data*/) {
-    return g_cancel_requested.load(std::memory_order_relaxed);
+    if (g_cancel_requested.load(std::memory_order_relaxed)) return true;
+    const int64_t deadline = g_deadline_ms.load(std::memory_order_relaxed);
+    return deadline > 0 && now_ms() > deadline;
 }
 
 void unload_locked() {
@@ -70,7 +87,6 @@ bool contains_stop_sequence(const std::string& text, const std::vector<std::stri
 }
 
 std::string trim_utf8_safe_tail(const std::string& s) {
-    // Strip trailing partial stop markers isn't needed if cut cleanly; trim whitespace.
     size_t start = 0;
     while (start < s.size() && (s[start] == ' ' || s[start] == '\n' || s[start] == '\r' || s[start] == '\t')) {
         ++start;
@@ -88,13 +104,11 @@ std::string sanitize_utf8_prefix(const std::string& input, std::string& pending)
     pending.clear();
     if (combined.empty()) return {};
 
-    // Check trailing incomplete UTF-8 sequence
     size_t len = combined.size();
     size_t valid_end = len;
     if (len >= 1) {
         unsigned char last = static_cast<unsigned char>(combined[len - 1]);
         if ((last & 0x80) != 0) {
-            // Walk back up to 3 bytes to find lead byte
             size_t back = 1;
             while (back <= 3 && back < len &&
                    (static_cast<unsigned char>(combined[len - back]) & 0xC0) == 0x80) {
@@ -128,13 +142,21 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeHasRealBackend(JNIEnv* /*env*/, jo
 #endif
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_mimi_assistant_llm_LlamaBridge_nativeGetLastError(JNIEnv* env, jobject /*thiz*/) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return env->NewStringUTF(g_last_error.c_str());
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_mimi_assistant_llm_LlamaBridge_nativeIsLoaded(JNIEnv* /*env*/, jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(g_mutex);
 #if defined(MIMI_HAS_LLAMA_CPP) && MIMI_HAS_LLAMA_CPP == 1
-    return (g_model != nullptr && g_ctx != nullptr) ? JNI_TRUE : JNI_FALSE;
+    const bool loaded = (g_model != nullptr && g_ctx != nullptr);
+    return loaded ? JNI_TRUE : JNI_FALSE;
 #else
-    return !g_loaded_path.empty() ? JNI_TRUE : JNI_FALSE;
+    // Never report a stub build as connected.
+    return JNI_FALSE;
 #endif
 }
 
@@ -154,12 +176,43 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeLoadModel(
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_cancel_requested.store(false);
+    g_last_error.clear();
 
-    if (jpath == nullptr) return JNI_FALSE;
+    if (jpath == nullptr) {
+        set_error_locked("Model path is null");
+        return JNI_FALSE;
+    }
     const char* path_chars = env->GetStringUTFChars(jpath, nullptr);
-    if (path_chars == nullptr) return JNI_FALSE;
+    if (path_chars == nullptr) {
+        set_error_locked("Cannot read model path string");
+        return JNI_FALSE;
+    }
     std::string model_path(path_chars);
     env->ReleaseStringUTFChars(jpath, path_chars);
+
+    // Validate the model file before touching the native loader.
+    struct stat st{};
+    if (model_path.empty() || stat(model_path.c_str(), &st) != 0) {
+        set_error_locked("Model file not found: " + model_path);
+        return JNI_FALSE;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        set_error_locked("Model path is not a regular file: " + model_path);
+        return JNI_FALSE;
+    }
+    if (st.st_size <= 0) {
+        set_error_locked("Model file is empty (0 bytes): " + model_path);
+        return JNI_FALSE;
+    }
+    {
+        std::ifstream probe(model_path, std::ios::binary);
+        if (!probe.good()) {
+            set_error_locked("Model file is not readable: " + model_path);
+            return JNI_FALSE;
+        }
+        probe.close();
+    }
+    LOGI("Model file verified: %s (%lld bytes)", model_path.c_str(), static_cast<long long>(st.st_size));
 
 #if defined(MIMI_HAS_LLAMA_CPP) && MIMI_HAS_LLAMA_CPP == 1
     unload_locked();
@@ -169,7 +222,9 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeLoadModel(
         g_backend_initialized = true;
     }
 
-    LOGI("Loading GGUF model: %s (ctx=%d, threads=%d)", model_path.c_str(), n_ctx, n_threads);
+    const uint32_t ctx_size = static_cast<uint32_t>(n_ctx > 256 ? n_ctx : 2048);
+    const int32_t threads = n_threads > 0 ? n_threads : 4;
+    LOGI("Loading GGUF model (ctx=%u, threads=%d)", ctx_size, threads);
 
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = 0; // CPU-only offline Android execution
@@ -177,23 +232,32 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeLoadModel(
 
     g_model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (g_model == nullptr) {
-        LOGE("Failed to load model from %s", model_path.c_str());
-        g_model_info = "Failed to load GGUF model";
+        unload_locked();
+        set_error_locked("llama_model_load_from_file failed (corrupt/incompatible GGUF or out of memory): " + model_path);
+        g_model_info = g_last_error;
         return JNI_FALSE;
     }
 
     llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = static_cast<uint32_t>(n_ctx > 256 ? n_ctx : 2048);
+    cparams.n_ctx = ctx_size;
     cparams.n_batch = 256;
-    cparams.n_threads = n_threads > 0 ? n_threads : 4;
-    cparams.n_threads_batch = n_threads > 0 ? n_threads : 4;
+    cparams.n_threads = threads;
+    cparams.n_threads_batch = threads;
     cparams.no_perf = true;
 
     g_ctx = llama_init_from_model(g_model, cparams);
     if (g_ctx == nullptr) {
-        LOGE("Failed to create llama_context");
         unload_locked();
-        g_model_info = "Failed to initialize model context";
+        set_error_locked("llama_init_from_model failed (not enough memory for context)");
+        g_model_info = g_last_error;
+        return JNI_FALSE;
+    }
+
+    const llama_vocab* vocab = llama_model_get_vocab(g_model);
+    if (vocab == nullptr) {
+        unload_locked();
+        set_error_locked("llama_model_get_vocab returned null");
+        g_model_info = g_last_error;
         return JNI_FALSE;
     }
 
@@ -205,14 +269,21 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeLoadModel(
     char info_buf[384] = {0};
     std::snprintf(info_buf, sizeof(info_buf), "%s (%.2f GB, ctx=%u)", desc, size_gb, llama_n_ctx(g_ctx));
 
+    // Final sanity check: never report success without live pointers.
+    if (g_model == nullptr || g_ctx == nullptr) {
+        unload_locked();
+        set_error_locked("Model load finished without valid native pointers");
+        return JNI_FALSE;
+    }
+
     g_loaded_path = model_path;
     g_model_info = info_buf;
     LOGI("Model loaded: %s", g_model_info.c_str());
     return JNI_TRUE;
 #else
-    g_loaded_path = model_path;
-    g_model_info = "Stub backend (build with llama.cpp for real Gemma inference)";
-    LOGW("nativeLoadModel called without llama.cpp compiled in: %s", model_path.c_str());
+    g_loaded_path.clear();
+    g_model_info = "Stub backend (llama.cpp not compiled in)";
+    set_error_locked("Native llama.cpp backend is not compiled into libmimi_llama.so");
     return JNI_FALSE;
 #endif
 }
@@ -221,6 +292,7 @@ JNIEXPORT void JNICALL
 Java_com_mimi_assistant_llm_LlamaBridge_nativeUnloadModel(JNIEnv* /*env*/, jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_cancel_requested.store(true);
+    g_deadline_ms.store(0);
 #if defined(MIMI_HAS_LLAMA_CPP) && MIMI_HAS_LLAMA_CPP == 1
     unload_locked();
 #else
@@ -246,14 +318,17 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeGenerate(
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_cancel_requested.store(false);
+    g_deadline_ms.store(0);
 
 #if defined(MIMI_HAS_LLAMA_CPP) && MIMI_HAS_LLAMA_CPP == 1
     if (g_model == nullptr || g_ctx == nullptr) {
+        set_error_locked("Generation requested before a model was loaded");
         return env->NewStringUTF("");
     }
 
     const std::string prompt = safe_jstring_to_utf8(env, jprompt);
     if (prompt.empty()) {
+        set_error_locked("Empty prompt");
         return env->NewStringUTF("");
     }
 
@@ -261,6 +336,10 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeGenerate(
     llama_memory_clear(llama_get_memory(g_ctx), true);
 
     const llama_vocab* vocab = llama_model_get_vocab(g_model);
+    if (vocab == nullptr) {
+        set_error_locked("Vocabulary is null");
+        return env->NewStringUTF("");
+    }
     const int32_t n_ctx = static_cast<int32_t>(llama_n_ctx(g_ctx));
     const int32_t max_prompt_tokens = std::max(64, n_ctx - 128);
 
@@ -276,7 +355,6 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeGenerate(
     );
 
     if (n_prompt < 0) {
-        // Resize and retry
         tokens.resize(static_cast<size_t>(-n_prompt));
         n_prompt = llama_tokenize(
             vocab,
@@ -290,7 +368,7 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeGenerate(
     }
 
     if (n_prompt <= 0) {
-        LOGE("Tokenization failed (n_prompt=%d)", n_prompt);
+        set_error_locked("Tokenization failed (n_prompt=" + std::to_string(n_prompt) + ")");
         return env->NewStringUTF("");
     }
 
@@ -302,7 +380,10 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeGenerate(
         tokens.resize(static_cast<size_t>(n_prompt));
     }
 
-    // Prepare callback method if provided
+    // Hard wall-clock guard so a slow model can never hang the assistant forever.
+    constexpr int64_t kGenerationTimeoutMs = 55'000;
+    g_deadline_ms.store(now_ms() + kGenerationTimeoutMs, std::memory_order_relaxed);
+
     jmethodID on_token_method = nullptr;
     if (callback != nullptr) {
         jclass cb_cls = env->GetObjectClass(callback);
@@ -312,25 +393,23 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeGenerate(
         }
     }
 
-    // Prefill prompt in chunks of n_batch (256)
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-#endif
     const int32_t batch_size = 256;
     for (int32_t offset = 0; offset < n_prompt; offset += batch_size) {
-        if (g_cancel_requested.load(std::memory_order_relaxed)) {
-            break;
+        if (g_cancel_requested.load(std::memory_order_relaxed) ||
+            now_ms() > g_deadline_ms.load(std::memory_order_relaxed)) {
+            g_deadline_ms.store(0);
+            set_error_locked("Generation aborted during prompt prefill (timeout/cancel)");
+            return env->NewStringUTF("");
         }
         const int32_t chunk = std::min(batch_size, n_prompt - offset);
         llama_batch batch = llama_batch_get_one(tokens.data() + offset, chunk);
         if (llama_decode(g_ctx, batch) != 0) {
-            LOGE("llama_decode failed during prefill at offset %d", offset);
+            g_deadline_ms.store(0);
+            set_error_locked("llama_decode failed during prompt prefill");
             return env->NewStringUTF("");
         }
     }
 
-    // Build sampler chain
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     sparams.no_perf = true;
     llama_sampler* smpl = llama_sampler_chain_init(sparams);
@@ -348,13 +427,21 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeGenerate(
         "<|eot_id|>"
     };
 
-    const int32_t limit = max_tokens > 0 ? std::min(max_tokens, n_ctx - n_prompt - 4) : 256;
+    int32_t token_limit = max_tokens > 0 ? max_tokens : 220;
+    token_limit = std::min(token_limit, 320);
+    token_limit = std::min(token_limit, n_ctx - n_prompt - 4);
+    if (token_limit < 1) token_limit = 1;
+
     std::string generated;
     std::string pending_utf8;
     char piece_buf[256];
 
-    for (int32_t step = 0; step < limit; ++step) {
-        if (g_cancel_requested.load(std::memory_order_relaxed)) {
+    for (int32_t step = 0; step < token_limit; ++step) {
+        if (g_cancel_requested.load(std::memory_order_relaxed) ||
+            now_ms() > g_deadline_ms.load(std::memory_order_relaxed)) {
+            if (step == 0) {
+                set_error_locked("Generation timed out or was cancelled");
+            }
             break;
         }
 
@@ -399,10 +486,7 @@ Java_com_mimi_assistant_llm_LlamaBridge_nativeGenerate(
             break;
         }
     }
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
-
+    g_deadline_ms.store(0);
     llama_sampler_free(smpl);
 
     const std::string cleaned = trim_utf8_safe_tail(generated);

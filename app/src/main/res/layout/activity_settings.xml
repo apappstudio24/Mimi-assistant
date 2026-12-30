@@ -169,6 +169,105 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
+            <!-- AI PROVIDER (LOCAL GGUF OR OPTIONAL CLOUD) -->
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="14dp"
+                app:cardBackgroundColor="@color/mimi_surface"
+                app:cardCornerRadius="16dp"
+                app:strokeColor="@color/mimi_outline"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="AI Provider (Offline / Cloud)"
+                        android:textColor="@color/mimi_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Default is 100% offline Local GGUF. Optional cloud APIs use ONLY your own key, saved encrypted on this device."
+                        android:textColor="@color/mimi_text_muted"
+                        android:textSize="11sp" />
+
+                    <Spinner
+                        android:id="@+id/spProvider"
+                        android:layout_width="match_parent"
+                        android:layout_height="44dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_pill" />
+
+                    <EditText
+                        android:id="@+id/editCloudModel"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input_bar"
+                        android:hint="Model name (e.g. gemini-2.0-flash)"
+                        android:inputType="text"
+                        android:paddingHorizontal="14dp"
+                        android:paddingVertical="10dp"
+                        android:textColor="@color/mimi_text_primary"
+                        android:textColorHint="@color/mimi_text_muted"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/editCloudBaseUrl"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input_bar"
+                        android:hint="Base URL (OpenAI-compatible only)"
+                        android:inputType="textUri"
+                        android:paddingHorizontal="14dp"
+                        android:paddingVertical="10dp"
+                        android:textColor="@color/mimi_text_primary"
+                        android:textColorHint="@color/mimi_text_muted"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/editApiKey"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input_bar"
+                        android:hint="API key (empty = keep current saved key)"
+                        android:inputType="textPassword"
+                        android:paddingHorizontal="14dp"
+                        android:paddingVertical="10dp"
+                        android:textColor="@color/mimi_text_primary"
+                        android:textColorHint="@color/mimi_text_muted"
+                        android:textSize="13sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSaveProvider"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="Save AI Provider" />
+
+                    <TextView
+                        android:id="@+id/txtProviderStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="Provider: Local GGUF (100% offline)"
+                        android:textColor="@color/mimi_text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
             <!-- OFFLINE VOICE (STT / TTS) -->
             <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
@@ -494,6 +593,48 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:orientation="vertical" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- SYSTEM & LOGS -->
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="14dp"
+                app:cardBackgroundColor="@color/mimi_surface"
+                app:cardCornerRadius="16dp"
+                app:strokeColor="@color/mimi_outline"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="System &amp; Logs"
+                        android:textColor="@color/mimi_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnViewLogs"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="View llama.cpp Inference Logs" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnResetContext"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="Reset Context (Clear SQLite Chat Cache)" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 

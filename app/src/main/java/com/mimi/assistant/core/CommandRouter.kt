@@ -1,13 +1,17 @@
 package com.mimi.assistant.core
 
 import android.content.Context
+import com.mimi.assistant.core.LlamaLog
+import com.mimi.assistant.data.AiProvider
 import com.mimi.assistant.data.MimiDatabaseHelper
 import com.mimi.assistant.data.MimiPrefs
+import com.mimi.assistant.llm.CloudAiClient
 import com.mimi.assistant.llm.LlamaEngine
 import com.mimi.assistant.llm.PromptBuilder
 import com.mimi.assistant.receivers.ReminderScheduler
 import com.mimi.assistant.services.MimiAccessibilityService
 import com.mimi.assistant.services.MimiNotificationListenerService
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Clean command router bridging user input (voice or chat) to:
@@ -25,7 +29,8 @@ class CommandRouter(
     private val db: MimiDatabaseHelper,
     private val quietModeManager: QuietModeManager,
     private val actionFlow: ActionFlowStateMachine,
-    private val llm: LlamaEngine
+    private val llm: LlamaEngine,
+    private val cloud: CloudAiClient? = null
 ) {
 
     data class RouteResult(
@@ -122,7 +127,7 @@ class CommandRouter(
                 }
                 runCatching { context.startActivity(intent); true }.getOrDefault(false)
             }
-            return RouteResult(if (ok) "Settings open பண்ணிட்டேன் $honorific." else PromptBuilder.HONESTY_FALLBACK_TA)
+            return RouteResult(if (ok) "Settings open பண்ணிட்டேன் $honorific." else "Settings open பண்ண முடியல $honorific. மறுபடி try பண்ணுங்க.")
         }
 
         extractOpenAppName(text)?.let { appName ->
@@ -165,9 +170,10 @@ class CommandRouter(
                 val best = hits.first()
                 return RouteResult("$honorific, நீங்க சொன்னபடி \"${best.key}\" — ${best.value}.")
             }
-            // Fall through to LLM only if loaded; otherwise apply strict honesty rule
-            if (!llm.isLoaded) {
-                return RouteResult(PromptBuilder.HONESTY_FALLBACK_TA)
+            // Nothing saved locally: let the active brain answer, or say it plainly.
+            val cloudActive = prefs.aiProvider != AiProvider.LOCAL_GGUF
+            if (!cloudActive && !llm.isLoaded) {
+                return RouteResult("$honorific, அது என் ஞாபகத்துல இல்ல. \"ஞாபகம் வச்சுக்கோ ...\" னு சொன்னா save பண்ணுவேன்.")
             }
         }
 
@@ -177,27 +183,60 @@ class CommandRouter(
             return RouteResult("நல்லது $honorific, ஞாபகம் வச்சுக்கிட்டேன்: \"${req.key}\" -> ${req.value}.")
         }
 
-        // 9. Quick caring greeting shortcuts when model isn't loaded yet
-        if (!llm.isLoaded) {
+        val cloudActive = prefs.aiProvider != AiProvider.LOCAL_GGUF
+        val forceEnglish = PromptBuilder.isExplicitEnglishRequested(text)
+
+        // Quick caring greeting shortcuts when the local model isn't loaded yet
+        if (!cloudActive && !llm.isLoaded) {
             return RouteResult(buildOfflineFallbackReply(text, lower, honorific))
         }
 
-        // 10. Local Gemma 2B Q4 inference via llama.cpp
         val memories = db.getAllMemories()
         val history = db.getRecentChatMessages(limit = 8)
-        val prompt = PromptBuilder.buildGemmaPrompt(text, honorific, memories, history)
-        val response = llm.generate(
-            prompt = prompt,
-            maxTokens = 256,
-            temperature = 0.65f,
-            topP = 0.9f,
-            onToken = onStreamToken
-        ).trim()
 
-        return if (response.isNotEmpty()) {
-            RouteResult(response, handledLocally = false)
-        } else {
-            RouteResult(PromptBuilder.HONESTY_FALLBACK_TA, handledLocally = false)
+        // 10a. Optional cloud AI provider (user-chosen in Settings with their own saved key)
+        if (cloudActive) {
+            val provider = prefs.aiProvider
+            val systemPrompt = PromptBuilder.buildSystemInstructions(honorific, forceEnglish, memories)
+            if (cloud == null) {
+                return RouteResult("Cloud AI client தயார் இல்ல. Settings-ல provider மறுபடி save பண்ணுங்க $honorific.", handledLocally = false)
+            }
+            val cloudResult = cloud.generateReply(systemPrompt, honorific, history, text, onStreamToken)
+            return if (cloudResult.ok && cloudResult.text.isNotBlank()) {
+                RouteResult(cloudResult.text, handledLocally = false)
+            } else {
+                val reason = cloudResult.error.ifBlank { "${provider.label} reply இல்ல" }
+                RouteResult("$honorific, $reason", handledLocally = false)
+            }
+        }
+
+        // 10b. Local Gemma 2B Q4 inference via llama.cpp (off-thread, with hard timeout)
+        val prompt = PromptBuilder.buildGemmaPrompt(text, honorific, memories, history)
+        val response = try {
+            withTimeoutOrNull(LlamaEngine.DEFAULT_TIMEOUT_MS + 5_000L) {
+                llm.generate(
+                    prompt = prompt,
+                    maxTokens = 220,
+                    temperature = 0.65f,
+                    topP = 0.9f,
+                    onToken = onStreamToken
+                )
+            } ?: run {
+                llm.cancelGeneration()
+                LlamaLog.add("CommandRouter", "Local generation timed out")
+                null
+            }
+        } catch (t: Throwable) {
+            LlamaLog.add("CommandRouter", "Local generation error: ${t.message}")
+            ""
+        }
+        val trimmed = response?.trim().orEmpty()
+
+        return when {
+            trimmed.isNotEmpty() -> RouteResult(trimmed, handledLocally = false)
+            response == null -> RouteResult("$honorific, மாடல் யோசிக்க நேரம் ஆயிடுச்சு. சிறிய கேள்வியா மறுபடி கேளுங்க.", handledLocally = false)
+            llm.lastError.isNotBlank() -> RouteResult("$honorific, மாடல் பதில் தரல: ${llm.lastError.take(120)}", handledLocally = false)
+            else -> RouteResult("$honorific, மாடல் பதில் உருவாகல. மறுபடி கேட்டு பாருங்க.", handledLocally = false)
         }
     }
 
@@ -220,6 +259,8 @@ class CommandRouter(
             else -> {
                 if (!llm.hasRealBackend) {
                     "Gemma 2B Q4 மாடல் இன்னும் connect ஆகல $honorific. Settings-ல Downloads/MimiModel select பண்ணுங்க (Reminders, Memory, Accessibility, Notifications இப்பவே work ஆகும்!)."
+                } else if (!llm.isLoaded) {
+                    "Gemma 2B Q4 மாடல் இன்னும் load ஆகல $honorific. Settings-ல Re-scan பண்ணி மாடல் connect பண்ணுங்க."
                 } else {
                     PromptBuilder.HONESTY_FALLBACK_TA
                 }

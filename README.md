@@ -1,6 +1,6 @@
 # Mimi Assistant (100% Offline Android AI Assistant)
 
-A privacy-first, **100% offline** Android AI assistant written in Kotlin (`package: com.mimi.assistant`) with **zero `INTERNET` permission**.  
+A privacy-first Android AI assistant written in Kotlin (`package: com.mimi.assistant`) that runs **100% offline by default** (Local GGUF via `llama.cpp`). An optional cloud AI provider (Gemini / OpenAI-compatible / Anthropic) can be enabled in Settings with the user's own API key, stored encrypted on-device with Android Keystore. `INTERNET` permission is declared only for that optional feature.  
 Built around a local **Gemma 2B Q4 (`.gguf`)** model via **NDK / `llama.cpp`**, Tamil-first offline voice (STT + TTS), Android control via `AccessibilityService` & `NotificationListenerService`, local SQLite memory, smart 3-stage reminders, and strict DND / Silent / Auto-Sleep rules.
 
 ---

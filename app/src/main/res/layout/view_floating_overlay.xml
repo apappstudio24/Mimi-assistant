@@ -1,83 +1,86 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Minimal bottom floating voice overlay: no heavy boxy borders, only the active region takes touches. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:layout_width="match_parent"
+    android:layout_width="wrap_content"
     android:layout_height="wrap_content"
-    android:paddingHorizontal="12dp"
-    android:paddingBottom="8dp">
+    android:paddingHorizontal="14dp"
+    android:paddingBottom="18dp">
 
     <LinearLayout
-        android:layout_width="match_parent"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:minWidth="300dp"
         android:background="@drawable/bg_overlay_sheet"
-        android:elevation="12dp"
         android:orientation="vertical"
-        android:padding="18dp">
+        android:paddingHorizontal="16dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="10dp">
 
-        <!-- Drag handle indicator -->
-        <View
-            android:layout_width="40dp"
-            android:layout_height="4dp"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginBottom="12dp"
-            android:background="@color/mimi_outline" />
-
-        <!-- Live Tamil Reply Preview -->
+        <!-- Live reply preview -->
         <TextView
             android:id="@+id/overlayReplyText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:maxLines="4"
+            android:ellipsize="end"
+            android:maxLines="2"
             android:text="சொல்லுங்க பாஸ், நான் கேக்குறேன்..."
             android:textColor="@color/mimi_text_primary"
-            android:textSize="16sp" />
+            android:textSize="14sp" />
 
         <!-- User transcript line -->
         <TextView
             android:id="@+id/overlayTranscriptText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="2dp"
             android:ellipsize="end"
-            android:maxLines="2"
-            android:text="Listening..."
+            android:maxLines="1"
+            android:text="Listening... (தமிழ்)"
             android:textColor="@color/mimi_text_secondary"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
 
-        <!-- Waveform + Controls Row -->
+        <!-- Robot + glowing cyan-to-pink wave + mic -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="6dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <ImageButton
-                android:id="@+id/overlayCloseButton"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
-                android:background="@drawable/bg_pill"
-                android:contentDescription="Cancel"
-                android:padding="10dp"
-                android:src="@drawable/ic_close"
-                app:tint="@color/mimi_danger" />
+            <ImageView
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:contentDescription="Mimi"
+                android:src="@drawable/ic_mimi_robot" />
 
             <com.mimi.assistant.ui.VoiceWaveformView
                 android:id="@+id/overlayWaveform"
                 android:layout_width="0dp"
-                android:layout_height="42dp"
-                android:layout_marginHorizontal="12dp"
+                android:layout_height="38dp"
+                android:layout_marginHorizontal="8dp"
                 android:layout_weight="1" />
 
             <ImageButton
                 android:id="@+id/overlayMicButton"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:background="@drawable/bg_circle_accent"
                 android:contentDescription="Mic"
-                android:padding="12dp"
+                android:padding="10dp"
                 android:src="@drawable/ic_mimi_mic"
                 app:tint="@color/mimi_on_primary" />
+
+            <ImageButton
+                android:id="@+id/overlayCloseButton"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Cancel"
+                android:padding="8dp"
+                android:src="@drawable/ic_close"
+                app:tint="@color/mimi_text_secondary" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

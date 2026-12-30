@@ -3,6 +3,7 @@ package com.mimi.assistant.receivers
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import com.mimi.assistant.MimiApp
 import com.mimi.assistant.core.NotificationHelper
 import com.mimi.assistant.core.ProactiveCheckInManager
@@ -13,15 +14,31 @@ import java.util.Locale
 /**
  * Handles 3-stage reminder alarms, proactive check-ins, and water reminders.
  * Strictly obeys DND / Silent / Quiet Until / Auto-Silent rules.
+ * SQLite work runs on a worker thread via goAsync().
  */
 class ReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        val app = context.applicationContext as MimiApp
+        val pending = goAsync()
+        val appContext = context.applicationContext
+        Thread {
+            try {
+                handle(appContext, intent)
+            } catch (t: Throwable) {
+                Log.e("ReminderReceiver", "Reminder handling failed: ${t.message}", t)
+            } finally {
+                runCatching { pending.finish() }
+            }
+        }.start()
+    }
+
+    private fun handle(context: Context, intent: Intent) {
+        val app = context.applicationContext as? MimiApp ?: return
         val prefs = app.prefs
         if (!prefs.masterEnabled) return
 
-        val quietStatus = app.quietModeManager.evaluateQuietStatus()
+        val quietStatus = runCatching { app.quietModeManager.evaluateQuietStatus() }
+            .getOrDefault(com.mimi.assistant.data.QuietStatus(canSpeak = false, reason = "quiet check failed"))
         val honorific = prefs.honorific
 
         when (intent.action) {
@@ -38,7 +55,6 @@ class ReminderReceiver : BroadcastReceiver() {
 
                 when (stage) {
                     1 -> {
-                        // Stage 1 (1 hour before): ALWAYS silent top notification
                         NotificationHelper.showNotification(
                             context = context,
                             channelId = NotificationHelper.CH_SILENT_REMINDERS,
@@ -50,7 +66,6 @@ class ReminderReceiver : BroadcastReceiver() {
                     }
 
                     2 -> {
-                        // Stage 2 (10–15 min before): Spoken Tamil voice alert if allowed
                         val spoken = "நீங்க ஞாபகப்படுத்த சொன்ன டாஸ்க் இருக்கு $honorific: ${reminder.title}. இன்னும் 12 நிமிஷம் தான்."
                         NotificationHelper.showNotification(
                             context = context,
@@ -66,7 +81,6 @@ class ReminderReceiver : BroadcastReceiver() {
                     }
 
                     3 -> {
-                        // Stage 3 (Exact time): Final reminder alert
                         val spoken = "$honorific, இப்போ நேரம் ஆயிடுச்சு! ${reminder.title}"
                         NotificationHelper.showNotification(
                             context = context,

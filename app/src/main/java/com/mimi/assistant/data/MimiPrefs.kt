@@ -35,7 +35,25 @@ class MimiPrefs(context: Context) {
         private const val KEY_WATER_REMINDER = "water_reminder"
         private const val KEY_WATER_INTERVAL_MIN = "water_interval_min"
 
+        private const val KEY_AI_PROVIDER = "ai_provider"
+        private const val KEY_CLOUD_MODEL = "cloud_model"
+        private const val KEY_CLOUD_BASE_URL = "cloud_base_url"
+
         val HONORIFIC_OPTIONS = listOf("பாஸ்", "அப்துல்", "சார்")
+
+        fun defaultCloudModel(provider: AiProvider): String = when (provider) {
+            AiProvider.GEMINI -> "gemini-2.0-flash"
+            AiProvider.OPENAI_COMPATIBLE -> "gpt-4o-mini"
+            AiProvider.ANTHROPIC -> "claude-3-5-haiku-latest"
+            AiProvider.LOCAL_GGUF -> ""
+        }
+
+        fun defaultCloudBaseUrl(provider: AiProvider): String = when (provider) {
+            AiProvider.OPENAI_COMPATIBLE -> "https://api.openai.com/v1"
+            AiProvider.GEMINI -> "https://generativelanguage.googleapis.com"
+            AiProvider.ANTHROPIC -> "https://api.anthropic.com"
+            AiProvider.LOCAL_GGUF -> ""
+        }
     }
 
     private val prefs: SharedPreferences =
@@ -116,4 +134,26 @@ class MimiPrefs(context: Context) {
     var waterIntervalMinutes: Int
         get() = prefs.getInt(KEY_WATER_INTERVAL_MIN, 90)
         set(value) = prefs.edit().putInt(KEY_WATER_INTERVAL_MIN, value.coerceIn(30, 240)).apply()
+
+    var aiProvider: AiProvider
+        get() = runCatching {
+            AiProvider.valueOf(prefs.getString(KEY_AI_PROVIDER, AiProvider.LOCAL_GGUF.name) ?: AiProvider.LOCAL_GGUF.name)
+        }.getOrDefault(AiProvider.LOCAL_GGUF)
+        set(value) = prefs.edit().putString(KEY_AI_PROVIDER, value.name).apply()
+
+    var cloudModel: String
+        get() = prefs.getString(KEY_CLOUD_MODEL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CLOUD_MODEL, value.trim()).apply()
+
+    var cloudBaseUrl: String
+        get() = prefs.getString(KEY_CLOUD_BASE_URL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CLOUD_BASE_URL, value.trim()).apply()
+
+    fun cloudModelFor(provider: AiProvider): String =
+        cloudModel.ifBlank { defaultCloudModel(provider) }
+
+    fun cloudBaseUrlFor(provider: AiProvider): String =
+        cloudBaseUrl.ifBlank { defaultCloudBaseUrl(provider) }
+
+    fun isCloudProviderActive(): Boolean = aiProvider != AiProvider.LOCAL_GGUF
 }

@@ -2,10 +2,15 @@ package com.mimi.assistant.services
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Path
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
@@ -99,35 +104,118 @@ class MimiAccessibilityService : AccessibilityService() {
     // ==================== UI INPUT & CONFIRMED SEND ====================
 
     fun typeTextInActiveField(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val target = findEditableNode(root) ?: return false
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        return runCatching {
+            val root = rootInActiveWindow ?: return false
+            val target = findEditableNode(root)
+                ?: root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                ?: run {
+                    // Last resort: put the text on the clipboard so the user can paste with one tap.
+                    copyToClipboard(text)
+                    return false
+                }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        }.getOrDefault(false)
+    }
+
+    private fun copyToClipboard(text: String) {
+        runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Mimi message", text))
         }
-        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     /**
      * Clicks the Send button ONLY after the user has explicitly confirmed OK in ActionFlowStateMachine.
      */
     fun clickSendButton(): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val sendNode = findSendButton(root) ?: return false
-        return sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        return runCatching {
+            val root = rootInActiveWindow ?: return false
+            val sendNode = findSendButton(root, 0) ?: return false
+            sendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }.getOrDefault(false)
     }
 
-    private fun findEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+    /**
+     * Best-effort WhatsApp draft: opens WhatsApp and types the recipient + message through UI.
+     * Sending still requires explicit confirmation via clickSendButton().
+     */
+    fun openWhatsAppDraft(recipient: String, message: String): Boolean {
+        val launch = packageManager.getLaunchIntentForPackage("com.whatsapp") ?: return false
+        val started = runCatching {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(launch)
+            true
+        }.getOrDefault(false)
+        if (!started) return false
+
+        val handler = Handler(Looper.getMainLooper())
+        handler.postDelayed({
+            runCatching {
+                val root = rootInActiveWindow ?: return@postDelayed
+                val search = findNodeByViewIdPart(root, "search") ?: findEditableNode(root)
+                search?.let { node ->
+                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
+                handler.postDelayed({
+                    typeTextInActiveField(recipient)
+                    handler.postDelayed({
+                        runCatching {
+                            val root2 = rootInActiveWindow ?: return@postDelayed
+                            val result = findNodeByTextContains(root2, recipient, 0)
+                            result?.let { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                        }
+                        handler.postDelayed({
+                            typeTextInActiveField(message)
+                        }, 900L)
+                    }, 900L)
+                }, 700L)
+            }
+        }, 900L)
+        return true
+    }
+
+    private fun findNodeByViewIdPart(node: AccessibilityNodeInfo?, part: String): AccessibilityNodeInfo? {
         if (node == null) return null
-        if (node.isEditable && node.isEnabled) return node
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        if (id.contains(part) && node.isClickable && node.isEnabled) return node
         for (i in 0 until node.childCount) {
-            val found = findEditableNode(node.getChild(i))
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            val found = findNodeByViewIdPart(child, part)
             if (found != null) return found
         }
         return null
     }
 
-    private fun findSendButton(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
+    private fun findNodeByTextContains(node: AccessibilityNodeInfo?, part: String, depth: Int): AccessibilityNodeInfo? {
+        if (node == null || depth > 25) return null
+        val text = node.text?.toString()?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+        val needle = part.lowercase()
+        if ((text.contains(needle) || desc.contains(needle)) && node.isClickable && node.isEnabled) return node
+        for (i in 0 until node.childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            val found = findNodeByTextContains(child, part, depth + 1)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun findEditableNode(node: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
+        if (node == null || depth > 25) return null
+        if (node.isEditable && node.isEnabled) return node
+        for (i in 0 until node.childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            val found = findEditableNode(child, depth + 1)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun findSendButton(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
+        if (node == null || depth > 25) return null
         val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
         val text = node.text?.toString()?.lowercase().orEmpty()
         val viewId = node.viewIdResourceName?.lowercase().orEmpty()
@@ -136,11 +224,12 @@ class MimiAccessibilityService : AccessibilityService() {
             text == "send" || text == "அனுப்பு" ||
             viewId.endsWith(":id/send") || viewId.endsWith("send_message_button")
 
-        if (matches && node.isClickable && node.isEnabled) {
-            return node
+        if (matches && node.isEnabled && (node.isClickable || node.parent?.isClickable == true)) {
+            return if (node.isClickable) node else node.parent
         }
         for (i in 0 until node.childCount) {
-            val found = findSendButton(node.getChild(i))
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            val found = findSendButton(child, depth + 1)
             if (found != null) return found
         }
         return null

@@ -17,6 +17,7 @@ import java.io.FileOutputStream
  *  - Auto-discovery of .gguf files in Downloads/MimiModel and app-internal filesDir/models
  *  - Importing/copying a user-picked .gguf file or folder URI into accessible local storage
  *  - 100% offline model loading, streaming generation, and cancellation
+ *  - Real validation before reporting "connected" (file exists, size > 0, readable, live native pointers)
  */
 class LlamaBridge(private val context: Context) : LlamaEngine {
 
@@ -25,6 +26,7 @@ class LlamaBridge(private val context: Context) : LlamaEngine {
         const val MODEL_FOLDER_NAME = "MimiModel"
         const val INTERNAL_MODELS_DIR = "models"
 
+        @Volatile
         private var nativeLibLoaded = false
 
         init {
@@ -32,12 +34,18 @@ class LlamaBridge(private val context: Context) : LlamaEngine {
                 System.loadLibrary("mimi_llama")
                 nativeLibLoaded = true
                 Log.i(TAG, "Loaded native library mimi_llama")
+                LlamaLog.add(TAG, "Loaded native library mimi_llama")
             } catch (t: Throwable) {
                 nativeLibLoaded = false
                 Log.e(TAG, "Failed to load native library mimi_llama: ${t.message}")
+                LlamaLog.add(TAG, "Failed to load native library: ${t.message}")
             }
         }
     }
+
+    @Volatile
+    override var lastError: String = ""
+        private set
 
     override var loadedModelPath: String? = null
         private set
@@ -46,7 +54,8 @@ class LlamaBridge(private val context: Context) : LlamaEngine {
         get() = nativeLibLoaded && runCatching { nativeHasRealBackend() }.getOrDefault(false)
 
     override val isLoaded: Boolean
-        get() = nativeLibLoaded && runCatching { nativeIsLoaded() }.getOrDefault(false)
+        get() = nativeLibLoaded && loadedModelPath != null &&
+            runCatching { nativeIsLoaded() }.getOrDefault(false)
 
     override val modelInfo: String
         get() = if (!nativeLibLoaded) {
@@ -71,22 +80,26 @@ class LlamaBridge(private val context: Context) : LlamaEngine {
             val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val mimiDir = File(downloadsDir, MODEL_FOLDER_NAME)
             if (mimiDir.exists() && mimiDir.isDirectory) {
-                mimiDir.listFiles()?.filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) }
+                mimiDir.listFiles()
+                    ?.filter { it.isFile && it.length() > 0 && it.canRead() && it.name.endsWith(".gguf", ignoreCase = true) }
                     ?.sortedByDescending { it.name.contains("gemma", ignoreCase = true) }
                     ?.let { results.addAll(it) }
             }
-        }
+        }.onFailure { Log.w(TAG, "Downloads scan failed: ${it.message}") }
 
         // 2. App-internal filesDir/models
-        val internalDir = File(context.filesDir, INTERNAL_MODELS_DIR)
-        if (internalDir.exists() && internalDir.isDirectory) {
-            internalDir.listFiles()?.filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) }
-                ?.forEach { file ->
-                    if (results.none { it.absolutePath == file.absolutePath }) {
-                        results.add(file)
+        runCatching {
+            val internalDir = File(context.filesDir, INTERNAL_MODELS_DIR)
+            if (internalDir.exists() && internalDir.isDirectory) {
+                internalDir.listFiles()
+                    ?.filter { it.isFile && it.length() > 0 && it.canRead() && it.name.endsWith(".gguf", ignoreCase = true) }
+                    ?.forEach { file ->
+                        if (results.none { it.absolutePath == file.absolutePath }) {
+                            results.add(file)
+                        }
                     }
-                }
-        }
+            }
+        }.onFailure { Log.w(TAG, "Internal model scan failed: ${it.message}") }
 
         return results
     }
@@ -96,7 +109,9 @@ class LlamaBridge(private val context: Context) : LlamaEngine {
      */
     fun findGgufInTreeUri(treeUri: Uri): DocumentFile? {
         val tree = DocumentFile.fromTreeUri(context, treeUri) ?: return null
-        val files = tree.listFiles().filter { it.isFile && (it.name?.endsWith(".gguf", ignoreCase = true) == true) }
+        val files = tree.listFiles().filter {
+            it.isFile && it.name?.endsWith(".gguf", ignoreCase = true) == true
+        }
         return files.firstOrNull { it.name?.contains("gemma", ignoreCase = true) == true } ?: files.firstOrNull()
     }
 
@@ -107,12 +122,12 @@ class LlamaBridge(private val context: Context) : LlamaEngine {
         uri: Uri,
         onProgress: ((percent: Int, fileName: String) -> Unit)? = null
     ): File? = withContext(Dispatchers.IO) {
-        val fileName = queryDisplayName(uri) ?: "gemma-2b-q4.gguf"
+        val fileName = (queryDisplayName(uri) ?: "gemma-2b-q4.gguf").substringAfterLast('/')
         val destDir = File(context.filesDir, INTERNAL_MODELS_DIR).apply { mkdirs() }
         val destFile = File(destDir, fileName)
 
         val totalSize = queryFileSize(uri)
-        if (destFile.exists() && totalSize > 0 && destFile.length() == totalSize) {
+        if (destFile.exists() && destFile.length() > 0 && totalSize > 0 && destFile.length() == totalSize) {
             onProgress?.invoke(100, fileName)
             return@withContext destFile
         }
@@ -139,8 +154,16 @@ class LlamaBridge(private val context: Context) : LlamaEngine {
                     }
                     output.flush()
                 }
-            } ?: return@withContext null
+            } ?: run {
+                lastError = "Cannot open selected file"
+                return@withContext null
+            }
 
+            if (tempFile.length() <= 0L) {
+                lastError = "Copied model file is empty"
+                tempFile.delete()
+                return@withContext null
+            }
             if (destFile.exists()) destFile.delete()
             if (!tempFile.renameTo(destFile)) {
                 tempFile.copyTo(destFile, overwrite = true)
@@ -150,6 +173,8 @@ class LlamaBridge(private val context: Context) : LlamaEngine {
             destFile
         } catch (t: Throwable) {
             Log.e(TAG, "Model import failed: ${t.message}", t)
+            LlamaLog.add(TAG, "Model import failed: ${t.message}")
+            lastError = "Model import failed: ${t.message}"
             tempFile.delete()
             null
         }
@@ -175,18 +200,61 @@ class LlamaBridge(private val context: Context) : LlamaEngine {
 
     override suspend fun loadModel(filePath: String, contextSize: Int, threads: Int): Boolean =
         withContext(Dispatchers.IO) {
+            lastError = ""
             if (!nativeLibLoaded) {
-                Log.w(TAG, "Cannot load model; native library not loaded")
+                lastError = "Native library libmimi_llama.so not loaded"
+                LlamaLog.add(TAG, lastError)
                 return@withContext false
             }
             val file = File(filePath)
-            if (!file.exists() || !file.canRead()) {
-                Log.w(TAG, "Model file does not exist or is unreadable: $filePath")
+            when {
+                !file.exists() -> {
+                    lastError = "Model file does not exist: $filePath"
+                    LlamaLog.add(TAG, lastError)
+                    return@withContext false
+                }
+                !file.isFile -> {
+                    lastError = "Model path is not a file: $filePath"
+                    LlamaLog.add(TAG, lastError)
+                    return@withContext false
+                }
+                file.length() <= 0L -> {
+                    lastError = "Model file is empty (0 bytes): ${file.name}"
+                    LlamaLog.add(TAG, lastError)
+                    return@withContext false
+                }
+                !file.canRead() -> {
+                    lastError = "Model file is not readable: ${file.name}"
+                    LlamaLog.add(TAG, lastError)
+                    return@withContext false
+                }
+            }
+            if (!hasRealBackend) {
+                lastError = "Native llama.cpp backend is not compiled in this build"
+                LlamaLog.add(TAG, lastError)
                 return@withContext false
             }
-            val ok = nativeLoadModel(filePath, contextSize, threads)
-            loadedModelPath = if (ok) filePath else null
-            ok
+            val ok = runCatching {
+                nativeLoadModel(filePath, contextSize, threads)
+            }.getOrElse { t ->
+                lastError = "Native load crashed: ${t.message}"
+                LlamaLog.add(TAG, lastError)
+                false
+            }
+            if (ok && nativeIsLoaded()) {
+                loadedModelPath = filePath
+                lastError = ""
+                LlamaLog.add(TAG, "Model ready: $filePath (${file.length() / (1024 * 1024)} MB)")
+                true
+            } else {
+                loadedModelPath = null
+                if (lastError.isBlank()) {
+                    lastError = runCatching { nativeGetLastError() }.getOrDefault("")
+                }
+                if (lastError.isBlank()) lastError = "Unknown native model load failure"
+                LlamaLog.add(TAG, "Load failed: $lastError")
+                false
+            }
         }
 
     override suspend fun generate(
@@ -194,17 +262,37 @@ class LlamaBridge(private val context: Context) : LlamaEngine {
         maxTokens: Int,
         temperature: Float,
         topP: Float,
-        onToken: ((String) -> Unit)?
+        onToken: ((String) -> Unit)?,
+        timeoutMs: Long
     ): String = withContext(Dispatchers.IO) {
-        if (!nativeLibLoaded || !isLoaded) return@withContext ""
+        if (!nativeLibLoaded || !isLoaded) {
+            lastError = "No model loaded"
+            return@withContext ""
+        }
+        lastError = ""
         val callback = onToken?.let { listener ->
             object : TokenCallback {
                 override fun onToken(token: String) {
-                    listener(token)
+                    runCatching { listener(token) }
                 }
             }
         }
-        nativeGenerate(prompt, maxTokens, temperature, topP, callback)
+        val safeMaxTokens = maxTokens.coerceIn(16, 320)
+        val result = runCatching {
+            nativeGenerate(prompt, safeMaxTokens, temperature, topP, callback)
+        }.getOrElse { t ->
+            lastError = "Native generate failed: ${t.message}"
+            LlamaLog.add(TAG, lastError)
+            ""
+        }
+        if (result.isBlank()) {
+            val nativeErr = runCatching { nativeGetLastError() }.getOrDefault("")
+            if (nativeErr.isNotBlank()) {
+                lastError = nativeErr
+                LlamaLog.add(TAG, nativeErr)
+            }
+        }
+        result
     }
 
     override fun cancelGeneration() {
@@ -224,6 +312,7 @@ class LlamaBridge(private val context: Context) : LlamaEngine {
     private external fun nativeHasRealBackend(): Boolean
     private external fun nativeIsLoaded(): Boolean
     private external fun nativeGetModelInfo(): String
+    private external fun nativeGetLastError(): String
     private external fun nativeLoadModel(path: String, nCtx: Int, nThreads: Int): Boolean
     private external fun nativeUnloadModel()
     private external fun nativeCancel()

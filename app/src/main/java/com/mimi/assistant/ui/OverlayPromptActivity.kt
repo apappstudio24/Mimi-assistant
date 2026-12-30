@@ -86,7 +86,9 @@ class OverlayPromptActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        app.controller.stopVoiceAndGeneration()
+        if (::app.isInitialized) {
+            runCatching { app.controller.stopVoiceAndGeneration() }
+        }
         super.onDestroy()
     }
 }

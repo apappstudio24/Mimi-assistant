@@ -13,16 +13,25 @@ import android.view.LayoutInflater
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.SeekBar
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.mimi.assistant.MimiApp
 import com.mimi.assistant.R
+import com.mimi.assistant.core.LlamaLog
+import com.mimi.assistant.data.AiProvider
 import com.mimi.assistant.databinding.ActivitySettingsBinding
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.mimi.assistant.receivers.ReminderScheduler
 import com.mimi.assistant.services.MimiAccessibilityService
 import com.mimi.assistant.services.MimiNotificationListenerService
@@ -83,9 +92,11 @@ class SettingsActivity : AppCompatActivity() {
 
         setupHonorific()
         setupModelSection()
+        setupProviderSection()
         setupVoiceSection()
         setupQuietSection()
         setupPermissionButtons()
+        setupSystemSection()
         renderMemories()
         renderReminders()
     }
@@ -122,8 +133,92 @@ class SettingsActivity : AppCompatActivity() {
             pickModelFolder.launch(null)
         }
         binding.btnRescanDownloads.setOnClickListener {
-            app.controller.autoScanAndLoadModel()
+            app.controller.autoScanAndLoadModel(forceRescan = true)
             binding.txtSettingsModelStatus.text = "Re-scanning Downloads/MimiModel..."
+        }
+    }
+
+    private fun setupProviderSection() {
+        val providers = AiProvider.entries
+        val labels = providers.map { it.label }
+        val spinner = binding.spProvider
+        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
+        spinner.setSelection(providers.indexOf(app.prefs.aiProvider).coerceAtLeast(0))
+
+        refreshProviderFields(app.prefs.aiProvider)
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                refreshProviderFields(providers.getOrNull(position) ?: AiProvider.LOCAL_GGUF)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+
+        binding.btnSaveProvider.setOnClickListener {
+            val selected = providers.getOrNull(spinner.selectedItemPosition) ?: AiProvider.LOCAL_GGUF
+            val baseUrl = binding.editCloudBaseUrl.text?.toString()?.trim().orEmpty()
+            val model = binding.editCloudModel.text?.toString()?.trim().orEmpty()
+            val typedKey = binding.editApiKey.text?.toString()?.trim().orEmpty()
+
+            if (selected != AiProvider.LOCAL_GGUF) {
+                if (typedKey.isNotBlank()) {
+                    app.cloudAiClient.saveApiKey(selected, typedKey)
+                }
+                if (!app.cloudAiClient.hasApiKey(selected)) {
+                    Toast.makeText(this, "API key save பண்ணுங்க", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+            }
+            app.prefs.aiProvider = selected
+            app.prefs.cloudModel = model
+            app.prefs.cloudBaseUrl = baseUrl
+            binding.editApiKey.setText("")
+            app.controller.autoScanAndLoadModel(forceRescan = true)
+            refreshProviderFields(selected)
+            Toast.makeText(this, "AI provider saved", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun refreshProviderFields(provider: AiProvider) {
+        val isCloud = provider != AiProvider.LOCAL_GGUF
+        binding.editCloudModel.isEnabled = isCloud
+        binding.editCloudBaseUrl.isEnabled = provider == AiProvider.OPENAI_COMPATIBLE
+        binding.editApiKey.isEnabled = isCloud
+        if (isCloud) {
+            binding.editCloudModel.setText(app.prefs.cloudModel.ifBlank { com.mimi.assistant.data.MimiPrefs.defaultCloudModel(provider) })
+            binding.editCloudBaseUrl.setText(
+                if (provider == AiProvider.OPENAI_COMPATIBLE) app.prefs.cloudBaseUrl.ifBlank { com.mimi.assistant.data.MimiPrefs.defaultCloudBaseUrl(provider) }
+                else com.mimi.assistant.data.MimiPrefs.defaultCloudBaseUrl(provider)
+            )
+            val keySaved = app.cloudAiClient.hasApiKey(provider)
+            binding.txtProviderStatus.text = if (app.prefs.aiProvider == provider) {
+                "Provider: ${provider.label} • key ${if (keySaved) "saved ✓" else "not saved"}"
+            } else {
+                "Selected: ${provider.label} (not saved yet)"
+            }
+        } else {
+            binding.editCloudModel.setText("")
+            binding.editCloudBaseUrl.setText("")
+            binding.txtProviderStatus.text = if (app.prefs.aiProvider == AiProvider.LOCAL_GGUF) {
+                "Provider: Local GGUF (100% offline)"
+            } else {
+                "Selected: Local GGUF (not saved yet)"
+            }
+        }
+    }
+
+    private fun setupSystemSection() {
+        binding.btnViewLogs.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("llama.cpp / AI Logs")
+                .setMessage(LlamaLog.dump())
+                .setPositiveButton("Close", null)
+                .show()
+        }
+        binding.btnResetContext.setOnClickListener {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { app.database.clearChatHistory() }
+                Toast.makeText(this@SettingsActivity, "Chat context reset", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -196,6 +291,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.txtSttStatus.text = "STT: ${sttStatus.message}"
 
         app.ttsEngine.waitForStatus { ttsStatus ->
+            if (isFinishing || isDestroyed) return@waitForStatus
             binding.txtTtsStatus.text = "TTS: ${ttsStatus.message}"
             val voices = app.ttsEngine.getAvailableOfflineTamilVoices()
             val names = if (voices.isEmpty()) listOf("No offline Tamil voice installed") else voices.map { it.name }
@@ -338,9 +434,15 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun renderMemories() {
+        lifecycleScope.launch {
+            val memories = withContext(Dispatchers.IO) { app.database.getAllMemories() }
+            renderMemoriesList(memories)
+        }
+    }
+
+    private fun renderMemoriesList(memories: List<com.mimi.assistant.data.MemoryEntry>) {
         val container = binding.containerMemories
         container.removeAllViews()
-        val memories = app.database.getAllMemories()
         if (memories.isEmpty()) {
             val empty = TextView(this).apply {
                 text = "இன்னும் memory save ஆகல. எ.கா: \"பைக் கீ மாடியில இருக்கு\""
@@ -356,17 +458,25 @@ class SettingsActivity : AppCompatActivity() {
             row.findViewById<TextView>(R.id.txtMemKey).text = entry.key
             row.findViewById<TextView>(R.id.txtMemVal).text = entry.value
             row.findViewById<ImageButton>(R.id.btnDeleteMemory).setOnClickListener {
-                app.database.deleteMemory(entry.id)
-                renderMemories()
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) { app.database.deleteMemory(entry.id) }
+                    renderMemories()
+                }
             }
             container.addView(row)
         }
     }
 
     private fun renderReminders() {
+        lifecycleScope.launch {
+            val reminders = withContext(Dispatchers.IO) { app.database.getActiveReminders() }
+            renderRemindersList(reminders)
+        }
+    }
+
+    private fun renderRemindersList(reminders: List<com.mimi.assistant.data.ReminderEntry>) {
         val container = binding.containerReminders
         container.removeAllViews()
-        val reminders = app.database.getActiveReminders()
         if (reminders.isEmpty()) {
             val empty = TextView(this).apply {
                 text = "Active ரிமைண்டர் இல்ல. எ.கா: \"remind me tomorrow at 10:00 AM\""
@@ -385,8 +495,10 @@ class SettingsActivity : AppCompatActivity() {
                 "${fmt.format(Date(entry.targetTimeMillis))} • 3-stage alert"
             row.findViewById<ImageButton>(R.id.btnDeleteReminder).setOnClickListener {
                 ReminderScheduler.cancelReminder(this, entry.id)
-                app.database.deleteReminder(entry.id)
-                renderReminders()
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) { app.database.deleteReminder(entry.id) }
+                    renderReminders()
+                }
             }
             container.addView(row)
         }

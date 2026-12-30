@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <solid android:color="@color/mimi_overlay_bg" />
-    <stroke android:width="1dp" android:color="@color/mimi_outline" />
-    <corners
-        android:topLeftRadius="28dp"
-        android:topRightRadius="28dp"
-        android:bottomLeftRadius="20dp"
-        android:bottomRightRadius="20dp" />
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="28dp" />
+    <gradient
+        android:angle="315"
+        android:startColor="#E60E1622"
+        android:endColor="#E614101E" />
+    <stroke
+        android:width="1dp"
+        android:color="#3346D9F7" />
 </shape>

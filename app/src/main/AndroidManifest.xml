@@ -2,7 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 100% OFFLINE BY DESIGN: No INTERNET or ACCESS_NETWORK_STATE permissions requested -->
+    <!-- 100% OFFLINE BY DEFAULT. INTERNET is only used when the user explicitly enables an
+         optional cloud AI provider in Settings (with their own API key). -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Voice & Wake-word foreground service -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -127,6 +129,7 @@
         <service
             android:name=".services.WakeWordService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="microphone" />
 
         <!-- 3-Stage Reminder, Water & Proactive Check-in Alarm Receiver -->

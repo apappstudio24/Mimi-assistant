@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Top capsule overlay: compact pill (idle) that expands on touch (active/listening). -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:padding="6dp">
+
+    <LinearLayout
+        android:id="@+id/capsuleContainer"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_overlay_capsule"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="6dp">
+
+        <ImageView
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:contentDescription="Mimi"
+            android:src="@drawable/ic_mimi_robot" />
+
+        <!-- Compact text -->
+        <TextView
+            android:id="@+id/capsuleCompactText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="7dp"
+            android:includeFontPadding="false"
+            android:text="Mimi ♥"
+            android:textColor="@color/mimi_text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <!-- Expanded text -->
+        <LinearLayout
+            android:id="@+id/capsuleExpandedText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/capsuleTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:text="Offline Assistant"
+                android:textColor="@color/mimi_text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/capsuleSubtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:text="tap to ask"
+                android:textColor="@color/mimi_text_secondary"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <com.mimi.assistant.ui.VoiceWaveformView
+            android:id="@+id/capsuleWaveform"
+            android:layout_width="74dp"
+            android:layout_height="22dp"
+            android:layout_marginStart="8dp"
+            android:visibility="gone" />
+
+        <ImageView
+            android:id="@+id/capsuleStatusIcon"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_marginStart="8dp"
+            android:contentDescription="Status"
+            android:src="@drawable/ic_mimi_mic"
+            app:tint="@color/mimi_primary" />
+    </LinearLayout>
+</FrameLayout>

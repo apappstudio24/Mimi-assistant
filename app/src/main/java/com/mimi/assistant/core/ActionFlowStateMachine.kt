@@ -140,14 +140,29 @@ class ActionFlowStateMachine(private val context: Context) {
 
         // Try WhatsApp direct draft first (never auto-sends)
         if (preferredApp == "whatsapp" && !number.isNullOrBlank()) {
-            val waNumber = number.removePrefix("+")
+            val waNumber = number.removePrefix("+").filter { it.isDigit() }
             val waIntent = Intent(Intent.ACTION_VIEW).apply {
-                data = Uri.parse("https://api.whatsapp.com/send?phone=$waNumber&text=${Uri.encode(message)}")
+                data = Uri.parse("https://wa.me/$waNumber?text=${Uri.encode(message)}")
                 setPackage("com.whatsapp")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             val opened = runCatching { context.startActivity(waIntent); true }.getOrDefault(false)
             if (opened) return
+            // WhatsApp installed but deep link blocked: try plain chat deep link.
+            val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
+                data = Uri.parse("whatsapp://send?phone=$waNumber&text=${Uri.encode(message)}")
+                setPackage("com.whatsapp")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(fallbackIntent); true }.getOrDefault(false)) return
+        }
+
+        // WhatsApp without a phone number: best-effort UI automation (search contact -> type message)
+        if (preferredApp == "whatsapp") {
+            val uiOpened = runCatching {
+                MimiAccessibilityService.instance?.openWhatsAppDraft(recipient, message) == true
+            }.getOrDefault(false)
+            if (uiOpened) return
         }
 
         // Fallback: try share intent to WhatsApp/SMS, then Accessibility typing
@@ -159,7 +174,16 @@ class ActionFlowStateMachine(private val context: Context) {
         }
         val shared = runCatching { context.startActivity(shareIntent); true }.getOrDefault(false)
         if (!shared) {
-            MimiAccessibilityService.instance?.typeTextInActiveField(message)
+            val typed = MimiAccessibilityService.instance?.typeTextInActiveField(message) == true
+            if (!typed) {
+                // Final fallback: open WhatsApp home so the user can pick the chat manually.
+                runCatching {
+                    val pkgIntent = context.packageManager.getLaunchIntentForPackage("com.whatsapp")?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (pkgIntent != null) context.startActivity(pkgIntent)
+                }
+            }
         }
     }
 

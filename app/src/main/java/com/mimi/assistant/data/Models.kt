@@ -6,6 +6,17 @@ enum class Sender {
     SYSTEM
 }
 
+/**
+ * AI brain choice. LOCAL_GGUF is the default (100% offline). Cloud providers are optional
+ * and use a user-supplied API key stored encrypted on the device.
+ */
+enum class AiProvider(val label: String) {
+    LOCAL_GGUF("Local GGUF (100% offline llama.cpp)"),
+    GEMINI("Google Gemini API"),
+    OPENAI_COMPATIBLE("OpenAI-compatible API"),
+    ANTHROPIC("Anthropic Claude API")
+}
+
 data class ChatMessage(
     val id: Long = 0,
     val sender: Sender,
